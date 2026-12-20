@@ -1,0 +1,8 @@
+build/
+Core/target/
+.DS_Store
+
+node_modules/
+*.bak
+.env*
+assets/claude.png
