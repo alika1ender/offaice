@@ -27,6 +27,21 @@ export function label(a: Agent): string {
   return a.status === "idle" ? "Boşta" : "Düşünüyor";
 }
 
+/** What an agent is doing, for its speech bubble and list icon. */
+export type Activity = "read" | "shell" | "edit" | "think" | "wait" | "idle" | "web" | "team";
+
+export function activity(a: Agent): Activity {
+  if (a.status === "waiting") return "wait";
+  if (a.status === "idle") return "idle";
+  if (a.status === "thinking") return "think";
+  const is = (...names: string[]) => names.some((n) => a.tool.includes(n));
+  if (is("Bash", "Shell")) return "shell";
+  if (is("Web")) return "web";
+  if (is("Edit", "Write")) return "edit";
+  if (is("Read", "Glob", "Grep", "Search")) return "read";
+  return is("Task", "Agent") ? "team" : "think";
+}
+
 export function elapsed(seconds: number): string {
   const minutes = Math.floor(Math.max(0, seconds) / 60);
   if (minutes < 1) return "<1 dk";
@@ -41,6 +56,13 @@ export function examples(): Agent[] {
     ["api-server", "tool", "Bash", 55, 7130, "Sunucuyu başlat."],
     ["docs", "idle", "Edit", 480, 6140, "Kurulumu belgele."],
     ["design-kit", "thinking", "", 122, 4320, "Renk paletini kontrol et."],
+    ["mobile-app", "tool", "Edit", 910, 18200, "Giriş ekranını düzenle."],
+    ["billing", "tool", "Grep", 330, 9750, "Eski fatura kodunu bul."],
+    ["search-index", "thinking", "", 75, 5210, "Sıralamayı iyileştir."],
+    ["infra", "tool", "Bash", 1260, 21400, "Günlükleri kontrol et."],
+    ["analytics", "idle", "Edit", 2100, 7900, "Haftalık raporu hazırla."],
+    ["game-engine", "waiting", "Write", 415, 16300, "Çarpışma testini yaz."],
+    ["landing", "tool", "Edit", 190, 6020, "Başlığı kısalt."],
   ];
   return rows.map(([name, status, tool, ago, input, prompt], i) => ({
     id: `demo-${i}`,
@@ -49,7 +71,8 @@ export function examples(): Agent[] {
     status,
     tool,
     prompt,
-    message: i === 1 ? "Test komutu için terminalde izin gerekiyor." : "",
+    message: status !== "waiting" ? "" : i === 1 ? "Test komutu için terminalde izin gerekiyor."
+      : "Dosya yazmak için terminalde izin gerekiyor.",
     start: t - ago,
     input,
     output: 1300 + i * 38,

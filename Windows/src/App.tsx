@@ -1,12 +1,16 @@
 import {
-  Bell, ChevronLeft, Ellipsis, FileText, Hand, List, Maximize2, Minus, Moon, PanelLeft,
-  PictureInPicture2, Play, Plus, Scan, Settings, SquareTerminal, X,
+  Bell, BookOpen, ChevronLeft, Ellipsis, Globe, Hand, List, Maximize2, Minus, Moon, PanelLeft,
+  Pencil, PictureInPicture2, Play, Plus, Scan, Settings, SquareTerminal, Users, X,
 } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { art, FRAME, sheet } from "./art";
-import { elapsed, examples, label, now, SEATS_PER_FLOOR, title, type Agent } from "./model";
-import { OfficeScene } from "./scene";
+import { art, sheet } from "./art";
+import { activity, elapsed, examples, label, now, SEATS_PER_FLOOR, title, type Agent } from "./model";
+import { OfficeScene, ZOOM } from "./scene";
+import { Frame } from "./sim";
+
+/** Below this window width the list opens over the office instead of beside it. */
+const NARROW = 640;
 
 const number = new Intl.NumberFormat("tr-TR");
 const clock = new Intl.DateTimeFormat("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -20,23 +24,22 @@ function Tool(p: { tip: string; onClick: () => void; disabled?: boolean; childre
 }
 
 function Portrait({ agent }: { agent: Agent }) {
-  const scale = 44 / FRAME.height;
-  const width = FRAME.width * scale;
+  // Head and shoulders, with each frame shown 64px wide.
+  const frame = agent.status === "waiting" ? Frame.hand : Frame.rest;
   return (
     <span class="portrait" style={{
-      width: `${width}px`,
       backgroundImage: `url("${art[sheet(agent.seat)]}")`,
-      backgroundSize: `${width * 4}px 44px`,
-      backgroundPositionX: `${agent.status === "waiting" ? -width * 3 : 0}px`,
+      backgroundPosition: `${-frame * 64 - 10}px -4px`,
     }} />
   );
 }
 
+const ICONS = {
+  read: BookOpen, shell: SquareTerminal, edit: Pencil, think: Ellipsis, wait: Hand, idle: Moon, web: Globe, team: Users,
+};
+
 function AgentLine({ agent, time }: { agent: Agent; time: number }) {
-  const Icon = agent.status === "waiting" ? Hand
-    : agent.status === "idle" ? Moon
-    : agent.status === "thinking" ? Ellipsis
-    : agent.tool === "Bash" ? SquareTerminal : FileText;
+  const Icon = ICONS[activity(agent)];
   return (
     <span class={`line ${agent.status}`}>
       <Portrait agent={agent} />
@@ -107,6 +110,20 @@ function Usage({ agents }: { agents: Agent[] }) {
   );
 }
 
+function Floors(p: { count: number; floor: number; waiting: Agent[]; go: (floor: number) => void }) {
+  const calls = (n: number) => p.waiting.some((a) => Math.floor(a.seat / SEATS_PER_FLOOR) === n);
+  return (
+    <div class="floors" role="group" aria-label="Kat">
+      {Array.from({ length: p.count }, (_, n) => (
+        <button key={n} aria-pressed={n === p.floor} onClick={() => p.go(n)}
+          title={calls(n) ? `${n + 1}. katta yanıt bekleyen ajan var` : `${n + 1}. kat`}>
+          {n + 1}<span>. kat</span>{calls(n) && <i class="dot call" />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Switch(p: { icon: ComponentChildren; name: string; on: boolean; set: (on: boolean) => void }) {
   return (
     <label class="setting">{p.icon} {p.name}
@@ -134,7 +151,7 @@ export function App() {
   const [samples, setSamples] = useState(examples);
   const [selected, setSelected] = useState<string | null>(null);
   const [floor, setFloor] = useState(0);
-  const [sidebar, setSidebar] = useState(true);
+  const [sidebar, setSidebar] = useState(() => innerWidth >= NARROW);
   const [mini, setMini] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [sheetName, setSheet] = useState<"settings" | "events" | null>(null);
@@ -163,6 +180,8 @@ export function App() {
       setFloor(Math.floor(agent.seat / SEATS_PER_FLOOR));
     }
   }
+  const zoomIn = () => setZoom((z) => Math.min(ZOOM.max, Math.floor(z / 25 + 1.01) * 25));
+  const zoomOut = () => setZoom((z) => Math.max(ZOOM.min, Math.ceil(z / 25 - 1.01) * 25));
   function toggleMini() {
     setMini(!mini);
     setZoom(100);
@@ -185,7 +204,17 @@ export function App() {
     );
     return () => { gone = true; made?.destroy(); };
   }, []);
-  useEffect(() => { if (scene) scene.onClick = choose; });
+  useEffect(() => {
+    if (!scene) return;
+    scene.onClick = choose;
+    scene.onZoom = setZoom;
+  });
+  useEffect(() => {
+    // Pinching anywhere else must not magnify the whole page like a picture.
+    const stop = (e: WheelEvent) => { if (e.ctrlKey && visualViewport!.scale === 1) e.preventDefault(); };
+    addEventListener("wheel", stop, { passive: false });
+    return () => removeEventListener("wheel", stop);
+  }, []);
   useEffect(() => {
     scene?.sync(agents, selected, floor, shownDemo.current !== demo);
     shownDemo.current = demo;
@@ -194,7 +223,8 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("dark", String(dark));
-  }, [dark]);
+    scene?.setNight(dark);
+  }, [scene, dark]);
   useEffect(() => localStorage.setItem("mute", String(!notify)), [notify]);
   useEffect(() => {
     const timer = setInterval(() => setTime(now()), 30_000);
@@ -218,8 +248,8 @@ export function App() {
       else if (mini) return;
       else if (e.key === "b") setSidebar((v) => !v);
       else if (e.key === ",") setSheet("settings");
-      else if (e.key === "-") setZoom((z) => Math.max(75, z - 25));
-      else if (e.key === "=" || e.key === "+") setZoom((z) => Math.min(200, z + 25));
+      else if (e.key === "-") zoomOut();
+      else if (e.key === "=" || e.key === "+") zoomIn();
       else if (e.key === "0") setZoom(100);
       else return;
       e.preventDefault();
@@ -231,10 +261,11 @@ export function App() {
   const hover = (id: string | null) => scene?.highlight(id);
   return (
     <div class={mini ? "app mini" : "app"}>
+      {sidebar && !mini && <div class="shade" onClick={() => setSidebar(false)} />}
       {sidebar && !mini && (
         <aside>
           <header class="brand">
-            <img src={art.logo} alt="" width={32} height={32} />
+            <img src={art.logo} alt="" width={32} height={32} style="image-rendering: auto" />
             <strong>Pixel Office</strong>
             <Tool tip="Listeyi gizle (Ctrl+B)" onClick={() => setSidebar(false)}><PanelLeft size={18} /></Tool>
           </header>
@@ -272,13 +303,11 @@ export function App() {
             <Tool tip="Listeyi göster (Ctrl+B)" onClick={() => setSidebar(true)}><PanelLeft size={18} /></Tool>
           )}
           {pages > 1 ? (
-            <select aria-label="Kat" value={floor} onChange={(e) => {
-              setFloor(Number(e.currentTarget.value));
+            <Floors count={pages} floor={floor} waiting={waiting} go={(n) => {
+              setFloor(n);
               setSelected(null);
               setZoom(100);
-            }}>
-              {Array.from({ length: pages }, (_, n) => <option key={n} value={n}>{n + 1}. kat</option>)}
-            </select>
+            }} />
           ) : <h1>{mini ? "Pixel Office" : "Ofis"}</h1>}
           <span class="count">{!mini && `${agents.length} ajan`}</span>
           {mini ? demo && <span class="hint">Demo</span> : <div class="modes">
@@ -301,9 +330,9 @@ export function App() {
           <button class="paper log" onClick={() => setSheet("events")}><List size={16} /> Olay günlüğü</button>
           {zoom > 100 && <span class="hint">Gezinmek için sürükle</span>}
           <div class="paper zoom">
-            <Tool tip="Uzaklaştır" disabled={zoom <= 75} onClick={() => setZoom(zoom - 25)}><Minus size={17} /></Tool>
-            <button class="percent" title="Görünümü sıfırla" onClick={() => setZoom(100)}>%{zoom}</button>
-            <Tool tip="Yakınlaştır" disabled={zoom >= 200} onClick={() => setZoom(zoom + 25)}><Plus size={17} /></Tool>
+            <Tool tip="Uzaklaştır" disabled={zoom <= ZOOM.min} onClick={zoomOut}><Minus size={17} /></Tool>
+            <button class="percent" title="Görünümü sıfırla" onClick={() => setZoom(100)}>%{Math.round(zoom)}</button>
+            <Tool tip="Yakınlaştır" disabled={zoom >= ZOOM.max} onClick={zoomIn}><Plus size={17} /></Tool>
             <hr />
             <Tool tip="Ofisi ortala" onClick={() => scene?.center()}><Scan size={17} /></Tool>
           </div>

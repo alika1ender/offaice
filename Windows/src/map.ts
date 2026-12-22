@@ -28,6 +28,27 @@ export function cell(place: Place, seat = 0): number {
   return cellOf(list[seat % list.length]);
 }
 
+const at = (x: number, y: number) => x + y * width;
+
+/**
+ * Sofa seats: the free cell in front of each, and where the seated character's feet go.
+ * Seats 4 and 5 of a floor have no sofa place and stand at their lounge point.
+ */
+export const SOFA: { cell: number; x: number; y: number; depth: number }[] = [
+  { cell: at(5, 42), x: 56, y: 143.5, depth: 47.4 },
+  { cell: at(37, 42), x: 176, y: 203.5, depth: 74.6 },
+  { cell: at(8, 42), x: 68, y: 149.5, depth: 47.6 },
+  { cell: at(35, 42), x: 164, y: 197.5, depth: 74.4 },
+];
+
+/** How far a chair in use is pulled out from under the desk. */
+export const CHAIR = { x: -4, y: 4 };
+/** Where the feet of a character on that desk's chair go. */
+export function chairSeat(seat: number): { x: number; y: number } {
+  const chair = furniture.find((f) => f.name === `seat${seat}`)!;
+  return { x: chair.x + CHAIR.x + 15, y: chair.y + CHAIR.y + 10 };
+}
+
 /** Cell to scene coordinates (y grows downwards). */
 export function project(n: number): { x: number; y: number; depth: number } {
   const x = n % width;

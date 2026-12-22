@@ -1,13 +1,18 @@
 # Pixel Office Windows: tasarım
 
-**Amaç:** Ali'nin macOS uygulamasının (`../Mac`) görünümünü ve davranışını Windows'a birebir taşımak.
+**Amaç:** Ali'nin macOS uygulamasını (`../Mac`) Windows'a taşımak. Oda ve arayüz aynı, karakterler Windows sürümüne özel.
 
 **Kural:** `Windows/` dışındaki hiçbir dosya değiştirilmez. `../assets` yalnızca okunur.
 
 ## İlk sürüm (demo)
 - Ofis sahnesi: aynı harita, aynı görseller, aynı yol bulma, 6 masalı katlar.
-- Read/Glob/Grep kitaplığa, Bash sunucuya, boştaki ajan koltuğa, diğerleri masaya gider. Bekleyenin üstünde "!" çıkar.
+- Read/Glob/Grep kitaplığa, Bash sunucuya, boştaki ajan koltuğa, diğerleri masaya gider. Bekleyen elini kaldırır ve üstünde "!" çıkar.
+- Balonlar yapılan işi gösterir: kitap, terminal, kalem, dünya, alt ajan, düşünme, uyku. İşi biten çıkarken onay işareti taşır.
+- Masadaki ajan oturup yazar, boştaki ajan koltukta oturur, bir dakika sonra uyur. Yukarı yürüyen, kitaplıkta veya sunucuda çalışan ajan arkadan görünür.
 - Yan panel, ajan ayrıntısı, token kullanımı, olay günlüğü, koyu tema, yakınlaştırma, sürükleme ve mini mod.
+- Koyu temada ofis gece ışığına geçer.
+- Demo 12 ajanla iki katı doldurur. Kat düğmesindeki nokta, o katta yanıt bekleyen olduğunu gösterir.
+- 640 pikselden dar pencerede liste ofisin üstüne açılır.
 
 **Sonraya kalanlar:** gerçek oturumlar, hook kurulumu, bildirimler, mini modda küçülen ve üstte kalan pencere, sistem tepsisi, kurulum dosyası.
 
