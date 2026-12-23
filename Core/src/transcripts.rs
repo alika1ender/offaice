@@ -22,12 +22,24 @@ fn sub_id(p: &Path) -> Option<&str> {
     }
     p.file_stem()?.to_str()?.strip_prefix("agent-")
 }
-fn read(p: &Path, pos: &mut u64) -> Vec<Event> {
+#[derive(Default)]
+struct Cursor {
+    identity: Option<(u64, u64)>,
+    offset: u64,
+}
+fn read(p: &Path, cursor: &mut Cursor) -> Vec<Event> {
     let mut events = vec![];
     let Ok(file) = fs::File::open(p) else {
         return events;
     };
-    if file.metadata().is_ok_and(|m| m.len() < *pos) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = file.metadata() else {
+        return events;
+    };
+    let identity = (meta.dev(), meta.ino());
+    let pos = &mut cursor.offset;
+    if cursor.identity != Some(identity) || meta.len() < *pos {
+        cursor.identity = Some(identity);
         *pos = 0
     }
     let mut r = BufReader::new(file);
@@ -63,35 +75,64 @@ fn read(p: &Path, pos: &mut u64) -> Vec<Event> {
     }
     events
 }
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+/// Signal 0 only checks that the process exists.
+fn alive(pid: u64) -> bool {
+    i32::try_from(pid).is_ok_and(|p| p > 0 && unsafe { kill(p, 0) } == 0)
+}
 pub fn run(app: crate::Handle, root: PathBuf) {
     let projects = root.join("projects");
     let sessions = root.join("sessions");
     let (tx, rx) = mpsc::channel();
-    let Ok(mut watcher) = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
-        if let Ok(ev) = r {
-            for p in ev.paths {
-                let _ = tx.send(p);
-            }
+    let errors = app.clone();
+    let setup = || -> notify::Result<_> {
+        let mut watcher =
+            notify::recommended_watcher(move |r: notify::Result<notify::Event>| match r {
+                Ok(ev) => {
+                    for p in ev.paths {
+                        let _ = tx.send(p);
+                    }
+                }
+                Err(e) => errors.settings(Some(format!("İzleme hatası: {e}"))),
+            })?;
+        for (path, mode) in [
+            (&projects, RecursiveMode::Recursive),
+            (&sessions, RecursiveMode::NonRecursive),
+        ] {
+            fs::create_dir_all(path)?;
+            watcher.watch(path, mode)?;
         }
-    }) else {
-        return;
+        Ok(watcher)
     };
-    let _ = fs::create_dir_all(&projects);
-    let _ = watcher.watch(&projects, RecursiveMode::Recursive);
-    let _ = fs::create_dir_all(&sessions);
-    let _ = watcher.watch(&sessions, RecursiveMode::NonRecursive);
+    let _watcher = match setup() {
+        Ok(w) => w,
+        Err(e) => {
+            app.settings(Some(format!("İzleme başlatılamadı: {e}")));
+            return;
+        }
+    };
     let mut positions = HashMap::new();
     let mut active = HashSet::new();
     let mut first = true;
+    // A crashed process never removes its record, so look again without file events too.
+    let pause = std::time::Duration::from_secs(15);
     loop {
         let mut paths = HashSet::new();
+        let mut quiet = false;
         if !first {
-            let Ok(p) = rx.recv() else { return };
-            paths.insert(p);
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            paths.extend(rx.try_iter());
+            match rx.recv_timeout(pause) {
+                Ok(p) => {
+                    paths.insert(p);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    paths.extend(rx.try_iter());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => quiet = true,
+                Err(_) => return,
+            }
         }
-        if first || paths.iter().any(|p| p.starts_with(&sessions)) {
+        if first || quiet || paths.iter().any(|p| p.starts_with(&sessions)) {
             let mut ids = HashSet::new();
             for p in files(&sessions) {
                 let Some(v) = fs::read(p)
@@ -104,23 +145,21 @@ pub fn run(app: crate::Handle, root: PathBuf) {
                 if id.is_empty() {
                     continue;
                 }
-                if let Some(pid) = v["pid"].as_u64() {
-                    if !std::process::Command::new("/bin/kill")
-                        .args(["-0", &pid.to_string()])
-                        .output()
-                        .is_ok_and(|o| o.status.success())
-                    {
-                        continue;
-                    }
+                let pid = v["pid"].as_u64();
+                if pid.is_some_and(|p| !alive(p)) {
+                    continue;
                 }
                 ids.insert(id.clone());
                 if !active.contains(&id) {
+                    // A resumed session keeps its id and is read again from the start.
+                    app.store.lock().unwrap().closed.remove(&id);
                     for d in files(&projects) {
                         if id.contains('/') {
                             continue;
                         }
                         let f = d.join(format!("{id}.jsonl"));
                         if f.is_file() && !f.is_symlink() {
+                            positions.remove(&f);
                             dispatch(
                                 &app,
                                 read(&f, positions.entry(f.clone()).or_default()),
@@ -129,21 +168,32 @@ pub fn run(app: crate::Handle, root: PathBuf) {
                         }
                     }
                 }
-                let kind = match s(&v, "status") {
-                    "waiting" => Kind::Wait("Claude Code yanıtını bekliyor".into()),
-                    "busy" | "running" if !active.contains(&id) => Kind::Thinking,
-                    _ if !active.contains(&id) => Kind::Idle,
-                    _ => continue,
+                let host = Kind::Host(
+                    pid.unwrap_or(0) as u32,
+                    s(&v, "name").into(),
+                    s(&v, "entrypoint").into(),
+                );
+                let status = match s(&v, "status") {
+                    "waiting" => Some(Kind::Wait("Claude Code yanıtını bekliyor".into())),
+                    "busy" | "running" if !active.contains(&id) => Some(Kind::Thinking),
+                    // Also covers turns the user interrupted, which fire no Stop hook.
+                    "idle" => Some(Kind::Idle(true)),
+                    _ if !active.contains(&id) => Some(Kind::Idle(true)),
+                    _ => None,
                 };
+                let ts = v["statusUpdatedAt"].as_i64().unwrap_or(now() * 1000) / 1000;
                 dispatch(
                     &app,
-                    vec![Event {
-                        id,
-                        cwd: s(&v, "cwd").into(),
-                        ts: v["statusUpdatedAt"].as_i64().unwrap_or(now() * 1000) / 1000,
-                        kind,
-                        parent: String::new(),
-                    }],
+                    std::iter::once(host)
+                        .chain(status)
+                        .map(|kind| Event {
+                            id: id.clone(),
+                            cwd: s(&v, "cwd").into(),
+                            ts,
+                            kind,
+                            parent: String::new(),
+                        })
+                        .collect(),
                     !first,
                 );
             }
@@ -161,6 +211,9 @@ pub fn run(app: crate::Handle, root: PathBuf) {
                 )
             }
             active = ids;
+            if app.store.lock().unwrap().prune(&active) {
+                app.refresh();
+            }
         }
         if first && active.is_empty() {
             for d in files(&projects) {
@@ -199,14 +252,22 @@ fn incremental_read() {
     use std::io::Write;
     let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let mut f = fs::File::create(&path).unwrap();
-    let mut pos = 0;
+    let count = |pos: &mut Cursor| {
+        let events = read(&path, pos);
+        events.iter().filter(|e| matches!(e.kind, Kind::Prompt(_))).count()
+    };
+    let mut pos = Cursor::default();
     let line = r#"{"sessionId":"a","type":"user","message":{"content":"hello"}}"#;
     write!(f, "{line}").unwrap();
     assert!(read(&path, &mut pos).is_empty());
     writeln!(f).unwrap();
-    assert_eq!(read(&path, &mut pos).len(), 1);
+    assert_eq!(count(&mut pos), 1);
     assert!(read(&path, &mut pos).is_empty());
     writeln!(f, "{line}").unwrap();
-    assert_eq!(read(&path, &mut pos).len(), 1);
+    assert_eq!(count(&mut pos), 1);
+    let replacement = path.with_extension("new");
+    fs::write(&replacement, format!("{line}\n{line}\n")).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    assert_eq!(count(&mut pos), 2);
     fs::remove_file(path).unwrap();
 }

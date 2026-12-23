@@ -1,0 +1,49 @@
+#!/bin/bash
+# Talks to the running offaice app over its local, token-protected address.
+set -euo pipefail
+endpoint="$HOME/.pixel-office/endpoint"
+usage() {
+    cat <<'T'
+Kullanım: pixel-office <komut>
+
+  list [--json]                        Açık oturumları gösterir
+  wait <oturum|proje> [idle|waiting] [saniye]
+                                       Oturum bu duruma gelene kadar bekler (varsayılan: idle, 600)
+  report [--json]                      Bugünkü kullanımı gösterir
+  open                                 Ofisi öne getirir
+
+wait çıkış kodları: 0 tamam, 1 hata veya oturum yok, 2 süre doldu
+T
+}
+call() {
+    local path=$1 base header out code
+    shift
+    [ -r "$endpoint" ] || { echo "offaice çalışmıyor." >&2; exit 1; }
+    base=$(sed -n 's|^url = "\(.*\)/hook"$|\1|p' "$endpoint")
+    header=$(grep '^header = ' "$endpoint")
+    # The token goes through stdin so it never shows up in the process list.
+    out=$(printf 'url = "%s%s"\n%s\n' "$base" "$path" "$header" |
+        curl -sS -G -K - -w '\n%{http_code}' "$@" 2>/dev/null) ||
+        { echo "offaice çalışmıyor." >&2; exit 1; }
+    code=${out##*$'\n'}
+    out=${out%$'\n'*}
+    case $code in
+        200) printf '%s\n' "${out%$'\n'}" ;;
+        408) echo "${out%$'\n'}" >&2; exit 2 ;;
+        *) echo "${out:-Hata $code}" >&2; exit 1 ;;
+    esac
+}
+format=text
+[ "${2:-}" = --json ] && format=json
+case ${1:-} in
+    list) call /v1/agents --data-urlencode "format=$format" ;;
+    report) call /v1/report --data-urlencode "format=$format" ;;
+    wait)
+        [ -n "${2:-}" ] || { usage >&2; exit 1; }
+        call /v1/wait --data-urlencode "agent=$2" --data-urlencode "until=${3:-idle}" \
+            --data-urlencode "timeout=${4:-600}"
+        ;;
+    open) open -b local.pixeloffice.desktop ;;
+    -h | --help | help) usage ;;
+    *) usage >&2; exit 1 ;;
+esac

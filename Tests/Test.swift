@@ -19,7 +19,9 @@
         artwork.addChild(node.copy() as! SKNode)
       }
       artwork.setScale(2)
-      if let texture = view.texture(from:artwork,crop:CGRect(x:0,y:0,width:768,height:480)) {
+      if let texture = view.texture(
+        from: artwork, crop: CGRect(x: 0, y: 0, width: 768, height: 480))
+      {
         let rep = NSBitmapImageRep(cgImage: texture.cgImage())
         // Metal layers are outside the AppKit bitmap cache. Include the same scene in the preview.
         let rect = view.convert(view.bounds, to: container)
@@ -50,6 +52,7 @@
       }
     }
     print("Routes OK")
+    loungeTest()
     setbuf(stdout, nil)
     office.dark = false
     office.toggleDemo()
@@ -73,17 +76,24 @@
           capture("focus")
           office.zoom = 150
           precondition(abs(scene.camera!.xScale - 2.0 / 3.0) < 0.01)
+          let regularSize = app.window.frame.size
           app.toggleMini()
           precondition(office.zoom == 100)
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
             precondition(app.window.level == .floating)
             capture("mini")
-            office.choose("demo-1")
+            let chatWindow = Chats.shared.window
+            precondition(chatWindow?.isVisible != true)
+            office.activateAgent("demo-1")
+            precondition(Chats.shared.window === chatWindow && chatWindow?.isVisible != true)
+            precondition(app.window.level == .normal && app.window.frame.size == regularSize)
+            precondition(office.sidebar && office.selected == "demo-1")
             precondition(!office.mini && office.current?.status == "waiting")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
               capture("detail")
               office.toggleDemo()
-              precondition(office.real.isEmpty)
+              precondition(!office.demo && office.selected == nil && office.floor == 0)
+              precondition(office.demoTimer?.isValid != true && office.real.isEmpty)
               print("Mini mode, detail and demo OK")
               if ProcessInfo.processInfo.environment["OFFICE_TEST_ROOT"] != nil {
                 office_start(receiveCore)
@@ -91,11 +101,21 @@
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                   capture("live")
                   print("Core", office.installed, office.real.count, office.logs.map(\.label))
-                  precondition(office.real.contains { $0.tool == "Read" && $0.input == 23 })
+                  let sessions = office.real.filter { $0.id == "test" }
+                  precondition(sessions.count == 1)
+                  let session = sessions[0]
+                  precondition(
+                    session.tool == "Read" && session.input == 23 && session.output == 10)
+                  office.toggleDemo()
+                  precondition(!office.agents.contains { $0.id == session.id })
+                  office.toggleDemo()
+                  precondition(office.agents.filter { $0.id == session.id }.count == 1)
                   precondition(office.installed)
                   print("Core bridge OK")
-                  office_configure(false)
-                  NSApp.terminate(nil)
+                  toolsTest(capture) {
+                    office_configure(false)
+                    approvalTest { chatTest { studioTest(app, capture) { NSApp.terminate(nil) } } }
+                  }
                 }
               } else {
                 NSApp.terminate(nil)

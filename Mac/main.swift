@@ -12,17 +12,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   func applicationDidFinishLaunching(_ notification: Notification) {
     let appMenu = NSMenu()
     appMenu.addItem(withTitle: "Ofisi aç", action: #selector(showOffice), keyEquivalent: "0")
+    appMenu.addItem(withTitle: "Sohbetler", action: #selector(chats), keyEquivalent: "j")
+    appMenu.addItem(withTitle: "Ekip sohbeti", action: #selector(groupChat), keyEquivalent: "")
+    appMenu.addItem(withTitle: "Ajan oluştur…", action: #selector(newAgent), keyEquivalent: "n")
+    appMenu.addItem(withTitle: "Takım kur…", action: #selector(newTeam), keyEquivalent: "N")
+    appMenu.addItem(withTitle: "Kullanım raporu", action: #selector(report), keyEquivalent: "r")
+    appMenu.addItem(withTitle: "Bekleyene git", action: #selector(nextWaiting), keyEquivalent: "")
     appMenu.addItem(withTitle: "Ayarlar…", action: #selector(settings), keyEquivalent: ",")
     appMenu.addItem(.separator())
     appMenu.addItem(
-      withTitle: "Pixel Office’i gizle", action: #selector(NSApplication.hide(_:)),
+      withTitle: "offaice’i gizle", action: #selector(NSApplication.hide(_:)),
       keyEquivalent: "h")
     appMenu.addItem(
-      withTitle: "Pixel Office’ten çık", action: #selector(NSApplication.terminate(_:)),
+      withTitle: "offaice’ten çık", action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q")
     let bar = NSMenu()
     bar.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = appMenu
     let edit = NSMenu(title: "Düzen")
+    edit.addItem(withTitle: "Yapıştır", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Kes", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
     edit.addItem(withTitle: "Kopyala", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
     edit.addItem(
       withTitle: "Tümünü seç", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
@@ -37,11 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     NSApp.mainMenu = bar
     tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     tray.button?.image = NSImage(
-      systemSymbolName: "desktopcomputer", accessibilityDescription: "Pixel Office")
+      systemSymbolName: "desktopcomputer", accessibilityDescription: "offaice")
     tray.button?.imagePosition = .imageLeading
     let menu = NSMenu()
     menu.addItem(withTitle: "Ofisi aç", action: #selector(showOffice), keyEquivalent: "")
     menu.addItem(withTitle: "Mini mod", action: #selector(toggleMini), keyEquivalent: "")
+    menu.addItem(withTitle: "Sohbetler", action: #selector(chats), keyEquivalent: "")
+    menu.addItem(withTitle: "Ekip sohbeti", action: #selector(groupChat), keyEquivalent: "")
+    menu.addItem(withTitle: "Ajan oluştur…", action: #selector(newAgent), keyEquivalent: "")
+    menu.addItem(withTitle: "Takım kur…", action: #selector(newTeam), keyEquivalent: "")
+    menu.addItem(withTitle: "Kullanım raporu", action: #selector(report), keyEquivalent: "")
+    menu.addItem(withTitle: "Bekleyene git  ⌃⌥⌘O", action: #selector(nextWaiting), keyEquivalent: "")
     menu.addItem(withTitle: "Ayarlar…", action: #selector(settings), keyEquivalent: "")
     menu.addItem(.separator())
     menu.addItem(
@@ -51,15 +65,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       contentRect: NSRect(x: 0, y: 0, width: 1160, height: 700),
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
     )
-    window.title = "Pixel Office"
+    window.title = "offaice"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     office.applyTheme = { [weak self] in
       guard let self else { return }
       self.window.appearance = NSAppearance(named: self.office.dark ? .darkAqua : .aqua)
+      Chats.shared.window?.appearance = self.window.appearance
       self.window.backgroundColor = NSColor(hex: self.office.dark ? 0x202120 : 0xf1f0eb)
     }
     office.applyTheme?()
+    office.scene.dark = office.dark
+    office.scene.namesVisible = office.showNames
     window.isReleasedWhenClosed = false
     window.delegate = self
     let host = NSHostingView(rootView: OfficeView(office: office))
@@ -68,11 +85,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     window.contentMinSize = NSSize(width: 800, height: 470)
     window.setContentSize(NSSize(width: 1160, height: 700))
     window.center()
-    office.scene.onClick = { [weak self] id in self?.office.choose(id) }
+    office.scene.onClick = { [weak self] id in
+      self?.office.activateAgent(id)
+    }
+    office.showWindow = { [weak self] in self?.showOffice() }
     office.toggleWindow = { [weak self] in self?.toggleMini() }
     office.updateMenu = { [weak self] in
       guard let self else { return }
-      let count = self.office.real.filter { $0.status == "waiting" }.count
+      let count = self.office.demo ? self.office.pendingOwners.count : self.office.waiting
       self.tray.button?.title = count == 0 ? "" : " \(count)"
     }
     UNUserNotificationCenter.current().delegate = self
@@ -80,7 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     #if TESTING
       testNative(self)
     #else
+      Chats.shared.syncRoster()
       office_start(receiveCore)
+      Ledger.shared.start()
+      Hotkey.install()
     #endif
   }
   @objc func showOffice() {
@@ -89,15 +112,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     window.makeKeyAndOrderFront(nil)
     office.scene.wake()
   }
-  @objc func settings() {
+  @objc func chats() { Chats.shared.show() }
+  @objc func groupChat() { Chats.shared.show(Chats.group) }
+  @objc func newTeam() { Chats.shared.newTeam() }
+  @objc func newAgent() {
+    Chats.shared.addAgent()
+  }
+  func applicationWillTerminate(_ notification: Notification) { Chats.shared.stop() }
+  @objc func settings() { open(.settings) }
+  @objc func report() { open(.report) }
+  @objc func nextWaiting() { office.nextWaiting() }
+  private func open(_ sheet: Sheet) {
     showOffice()
     if office.mini { toggleMini() }
-    office.sheet = .settings
+    office.sheet = sheet
+  }
+  private var pendingMiniToggle = false
+  func windowDidExitFullScreen(_ notification: Notification) {
+    guard pendingMiniToggle else { return }
+    pendingMiniToggle = false
+    toggleMini()
+  }
+  func windowDidFailToExitFullScreen(_ window: NSWindow) {
+    pendingMiniToggle = false
   }
   @objc func toggleMini() {
-    guard office.sheet == nil else { return }
+    guard office.sheet == nil, !pendingMiniToggle else { return }
     showOffice()
     if window.styleMask.contains(.fullScreen) {
+      pendingMiniToggle = true
       window.toggleFullScreen(nil)
       return
     }
@@ -146,7 +189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       self.office.sheet = nil
       if self.office.demo { self.office.toggleDemo() }
       self.showOffice()
+      if self.office.real.contains(where: { $0.id == id }) { self.office.teamOnly = false }
       self.office.choose(id)
+      _ = Approvals.shared.show(id)
       completionHandler()
     }
   }

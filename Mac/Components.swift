@@ -124,7 +124,7 @@ struct Usage: View {
           ForEach(0..<48, id: \.self) { i in
             let split = Int((48 * Double(input) / Double(max(1, total))).rounded())
             RoundedRectangle(cornerRadius: 1).fill(
-              total == 0 ? Color.line : i < split ? Color.usage : Color.rust)
+              total == 0 ? Color.line : i < split ? Color.usage : Color.accent)
           }
         }
       }.frame(height: 13).accessibilityHidden(true)
@@ -132,7 +132,7 @@ struct Usage: View {
         ForEach([false, true], id: \.self) { out in
           if out { Spacer() }
           HStack(spacing: 5) {
-            Circle().fill(out ? Color.rust : Color.usage).frame(width: 6, height: 6)
+            Circle().fill(out ? Color.accent : Color.usage).frame(width: 6, height: 6)
             Text(out ? "Çıkış" : "Giriş")
             Text((out ? output : input).formatted()).monospacedDigit()
           }

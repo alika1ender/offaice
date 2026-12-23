@@ -1,7 +1,8 @@
-// Pixel Office • Sunroom. Generates individual native sprites and a matching Tiled map.
+// offaice • Sunroom. Generates individual native sprites and a matching Tiled map.
 const { PNG } = require("pngjs"),
   fs = require("node:fs"),
   path = require("node:path");
+const night = process.argv.includes("--night");
 const out = path.join(__dirname, "../assets"),
   W = 768,
   H = 480,
@@ -93,6 +94,8 @@ function box(x, y, z, w, h, t, p, e = ink) {
   top(x, y, z + t, w, h, p[0], e);
 }
 function png(name, a, x = 0, y = 0, w = W, h = H) {
+  if (night && name != "floor") return;
+  if (night) name = "floor-night";
   let img = new PNG({ width: w, height: h });
   for (let j = 0; j < h; j++)
     for (let i = 0; i < w; i++) {
@@ -108,16 +111,31 @@ function block(x, y, w, h) {
   for (let i = x; i < x + w; i++)
     for (let j = y; j < y + h; j++) grid[i + j * N] = 1;
 }
-function point(name, x, y) {
+function point(name, x, y, extra) {
   points.push({
     id: points.length + 1,
     name,
     x: x * 4 + 2,
     y: y * 4 + 2,
     point: true,
+    ...(extra && {
+      properties: Object.entries(extra).map(([name, value]) => ({
+        name,
+        type: "int",
+        value: round(value),
+      })),
+    }),
   });
 }
+// Lounge points sit on the walkable cell in front of a seat. The properties hold
+// where the feet land (image pixels), the facing (1 right, -1 left) and seat lift.
+function place(cell, x, y, face, lift = 0) {
+  const [sx, sy] = pt(x, y);
+  point("lounge", ...cell, { sx, sy, face, lift });
+}
+let plane = -0.8;
 function piece(name, depth, render) {
+  plane = depth;
   art = make();
   render();
   let left = W,
@@ -133,9 +151,13 @@ function piece(name, depth, render) {
       up = Math.min(up, j);
       down = Math.max(down, j);
     }
+  const saved = art;
+  art = base;
+  plane = -0.8;
+  if (right < left) return;
   left -= left % 2;
   up -= up % 2;
-  png(name, art, left, up, right - left + 1, down - up + 1);
+  png(name, saved, left, up, right - left + 1, down - up + 1);
   objects.push({
     id: objects.length + 1,
     name,
@@ -174,6 +196,25 @@ for (let y = 0; y < 44; y += 2)
           t = a + random() * (w - 2);
         line(pt(t, y + k), pt(t + 1.625, y + k), choice([0xdba773, 0xf5cb98]));
       }
+  }
+function blend(hex, light, k) {
+  let v = 0;
+  for (let j = 0; j <= 16; j += 8)
+    v |=
+      Math.round(((hex >> j) & 255) * (1 - k) + ((light >> j) & 255) * k) << j;
+  return v;
+}
+// Window frames cast staggered light across the planks.
+for (let x = 32; x < 737; x++)
+  for (let y = 97; y < 450; y++) {
+    const i = x + W * y;
+    const a = (x - 384) / 16 + (y - 98) / 8,
+      b = (384 - x) / 16 + (y - 98) / 8;
+    if (a <= 0 || b <= 0 || a >= 44 || b >= 44) continue;
+    const slit = (u, d) => d > 2 && d < 15 && u > 1 && u < 43 && u % 5 > 0.55;
+    const sunny = slit(b + a * 0.35, a) || slit(a + b * 0.35, b);
+    if (sunny) art[i] = blend(art[i], 0xfff5cb, 0.31);
+    if (Math.min(a, b) < 1.5) art[i] = blend(art[i], 0x764947, 0.22);
   }
 // Offset brick, glazed panels, and city view.
 for (let s of [0, 1]) {
@@ -215,22 +256,24 @@ for (let s of [0, 1]) {
     wall(a, 24, w, 58, 0x485368, ink);
     let u = a + 0.625,
       b = a + w - 0.625;
+    const panorama = night
+      ? [
+          0xf4ab7c, 0xde8680, 0xb37288, 0x80577c, 0x554777, 0x433d70, 0x343965,
+          0x29335e, 0x232b4d, 0x192344,
+        ]
+      : [
+          0xfcb69d, 0xffc6a1, 0xffd69d, 0xffdfb5, 0xffe8cd, 0xbbe8ea, 0x9edbe9,
+          0x83cfe7, 0x6cbdda, 0x579ac4,
+        ];
     for (let k = 0; k < 50; k++)
-      wall(
-        u,
-        28 + k,
-        b - u,
-        1,
-        [
-          0xfce7bd, 0xffceaf, 0xffc5aa, 0xffdbbe, 0xffebd3, 0xc3eafa, 0x9cdbf6,
-          0x81ccef, 0x71b8e8, 0x64aadd,
-        ][Math.floor(k / 5)],
-      );
+      wall(u, 28 + k, b - u, 1, panorama[Math.floor(k / 5)]);
     for (let j = 0; j < 4; j++) {
       let t = u + random() * (b - u - 3),
         z = 58 + random() * 14;
-      wall(t, z, 3, 2, 0xfff8e5);
-      wall(t + 0.75, z + 2, 1.5, 2, 0xfff8e5);
+      if (!night) wall(t, z, 3, 2, 0xfff8e5);
+      else pixel(...at(t, z), 0xffdda1);
+      if (!night) wall(t + 0.75, z + 2, 1.5, 2, 0xfff8e5);
+      else pixel(...at(t + 2, z + 1), 0xc8d9ff);
     }
     for (let j = 0; j < 2; j++)
       for (let t = u; t < b - 0.125; t += 1.5) {
@@ -242,14 +285,35 @@ for (let s of [0, 1]) {
           v,
           z,
           choice(
-            j ? [0x64789b, 0x8298b0, 0x697d9b] : [0xa9b6cf, 0xb6c6d3, 0xa0bad2],
+            night
+              ? j
+                ? [0x2b3147, 0x323555, 0x434364]
+                : [0x54547b, 0x645374, 0x685d89]
+              : j
+                ? [0x64789b, 0x8298b0, 0x697d9b]
+                : [0xa9b6cf, 0xb6c6d3, 0xa0bad2],
           ),
         );
         if (v > 1)
           for (let h = 30; h < 27 + z; h += 4)
             for (let q of [0.25, 0.875])
-              wall(t + q, h, 0.25, 1, choice([0xf9edc6, 0xc5e5f2, 0x93adc5]));
+              wall(
+                t + q,
+                h,
+                0.25,
+                1,
+                choice(
+                  night
+                    ? [0x625577, 0xffcb73, 0xffefa8, 0xef9878, 0x3e4363]
+                    : [0xf9edc6, 0xc5e5f2, 0x93adc5],
+                ),
+              );
       }
+    if (s && a == 18) {
+      const [u, v] = at(a + 7, 71);
+      dot(u, v, 5, 5, night ? 0xfde9a2 : 0xfffaea);
+      if (night) dot(u + 2, v - 2, 4, 4, 0x29335e);
+    }
     for (let t = a + 5; t < a + w - 1; t += 5)
       wall(t, 26, 0.5, 54, 0x536779, ink);
     wall(a + 0.25, 67, w - 0.5, 2, 0x536779, ink);
@@ -486,7 +550,6 @@ for (let [i, y] of [7, 20, 33].entries()) {
         box(0.75, y + 1, 42 + j * 2, 1.75, 2, 2, [tomato, paper, teal][j]);
   });
   block(0, y - 4, 3, 8);
-  for (let off of [-2, 2]) point("books", 5, y + off);
 }
 for (let [i, x] of [8, 21].entries()) {
   shade(x - 3, 0.5, 6, 3.5);
@@ -513,10 +576,7 @@ for (let [i, x] of [8, 21].entries()) {
     }
   });
   block(x - 3, 0, 6, 4);
-  for (let off of [-2, 2]) point("server", x + off, 6);
 }
-point("server", 13, 5);
-point("server", 26, 5);
 for (let [i, [x, y]] of [
   [2, 2],
   [2, 14],
@@ -524,32 +584,108 @@ for (let [i, [x, y]] of [
   [42, 2],
   [42, 22],
   [42, 41],
-  [32, 42],
+  [4, 41],
   [16, 2],
 ].entries()) {
   piece("plant" + i, x + y, () => pot(x, y, 0, 1.3));
   block(x - 1, y - 1, 3, 3);
 }
-for (let x of [7, 34]) {
-  rug(x - 4, 35, 10, 8, 0xba795f, 0xffe4ac);
-  piece("sofa" + x, x + 40, () => {
-    box(x - 3, 38, 0, 7, 4, 7, deep);
-    for (let i of [0, 3]) box(x - 2.5 + i, 38, 7, 3, 4, 6, teal);
-    box(x - 3, 38, 12, 7, 1, 13, teal);
-    for (let i of [-3, 3]) box(x + i, 39, 7, 1, 3, 9, teal);
+// Lounge: sofa and two armchairs around a coffee table, then a coffee bar.
+rug(6, 34, 20, 9.75, 0xba795f, 0xffe4ac);
+shade(12.5, 34.5, 12, 3.5);
+for (let i of [0, 1, 2]) {
+  const x = 13.25 + i * 3.5;
+  // One piece per cushion, so depth sorting works along the sofa's length.
+  piece("sofa" + i, x + 36.5, () => {
+    if (!i) box(x - 0.75, 34.5, 0, 0.75, 3.5, 17, teal);
+    box(x, 34.5, 0, 3.5, 3.5, 5, deep);
+    box(x, 34.5, 5, 3.5, 1, 21, teal);
+    box(x, 35.5, 5, 3.5, 2.5, 7, teal);
+    line(pt(x + 0.25, 37.75, 12), pt(x + 3.25, 37.75, 12), 0x9fe0cd);
+    if (i == 2) box(x + 3.5, 34.5, 0, 0.75, 3.5, 17, teal);
+    if (i == 2) {
+      // Throw pillow in the corner.
+      const [u, v] = pt(x + 3, 35.75, 17);
+      poly([[u - 7, v - 7], [u + 5, v - 5], [u + 6, v + 5], [u - 6, v + 5]], 0xffc65c, ink);
+      line([u - 5, v - 5], [u + 3, v - 4], 0xffe39a);
+    }
   });
-  block(x - 3, 38, 7, 4);
+  place([round(x + 1), 39], x + 1.75, 38.25, -1);
 }
-point("door", 22, 43);
-for (let [x, y] of [
-  [11, 37],
-  [18, 39],
-  [39, 6],
-  [24, 38],
-  [39, 33],
-  [15, 35],
+block(12, 34, 13, 4);
+for (let [i, y] of [34.5, 39.25].entries()) {
+  shade(6.5, y, 4, 3.75);
+  piece("armchair" + i, y + 8.5, () => {
+    box(6.5, y, 0, 4, 3.75, 5, deep);
+    box(6.5, y, 5, 1, 3.75, 21, tomato);
+    box(7.5, y, 5, 3, 0.75, 11, tomato);
+    box(7.5, y + 0.75, 5, 3, 2.25, 7, tomato);
+    box(7.5, y + 3, 5, 3, 0.75, 11, tomato);
+  });
+  block(6, Math.floor(y), 5, 4);
+  place([11, Math.floor(y) + 2], 10.75, y + 1.9, 1);
+}
+shade(14.5, 40.5, 6, 2.25);
+piece("table", 14.5 + 42, () => {
+  for (let t of [14.75, 19.75])
+    for (let q of [40.75, 42.25]) box(t, q, 0, 0.5, 0.5, 8, oak);
+  box(14.5, 40.5, 8, 6, 2.25, 2, wood);
+  box(15, 41, 10, 1.75, 1.25, 1, [sky, 0x4d7a9c, 0x6fa6c8]);
+  box(15.1, 41.1, 11, 1.5, 1, 1, paper);
+  mug(18, 41.5, 10, 0xff7958);
+  pot(19.7, 41.4, 10, 0.42);
+});
+block(14, 40, 7, 3);
+shade(29, 35, 8, 2.75);
+piece("bar", 29 + 37, () => {
+  box(29, 35, 0, 8, 2.75, 19, oak);
+  for (let t = 0; t < 4; t++) {
+    front(29.25 + t * 2, 37.75, 3, 1.5, 13, 0xc27f50, 0x884934);
+    pixel(...pt(30.5 + t * 2, 37.75, 10), bone);
+  }
+  box(28.75, 34.75, 19, 8.5, 3.25, 2, paper);
+  // Espresso machine.
+  box(29.5, 35.25, 21, 2.75, 1.75, 4, iron);
+  box(29.5, 35.25, 25, 2.75, 0.75, 8, iron);
+  box(29.5, 35.25, 33, 2.75, 1.75, 6, tomato);
+  front(30, 37, 35, 0.5, 2, jade);
+  front(31, 37, 35, 0.75, 2, bone);
+  front(30.75, 36.75, 29, 0.25, 4, ink);
+  mug(30.75, 36.75, 25, bone);
+  // Cups, a jar of beans and a small plant.
+  mug(33.25, 36.75, 21, 0x69cfbd);
+  mug(34.25, 36.75, 21, 0xffca59);
+  box(33, 35.25, 21, 1, 1, 9, [0xd9eef0, 0x6d4438, 0x82543f]);
+  pot(36, 36, 21, 0.55);
+});
+block(28, 34, 10, 4);
+shade(33.5, 40, 2.5, 2.5);
+piece("counter", 33.5 + 42, () => {
+  box(34.5, 41, 0, 0.75, 0.75, 17, iron);
+  box(33.25, 39.75, 17, 3.25, 3, 2, wood);
+  mug(34.25, 41.75, 19, 0x69cfbd);
+});
+block(33, 39, 4, 4);
+piece("stool", 31.5 + 41, () => {
+  for (let [t, q] of [[31, 40.5], [32.25, 40.5], [31, 41.75], [32.25, 41.75]])
+    box(t, q, 0, 0.25, 0.25, 13, iron);
+  box(30.75, 40.25, 13, 2, 2, 3, teal);
+});
+block(30, 40, 3, 2);
+place([31, 42], 32.75, 41.25, 1, 5);
+point("door", 26, 43);
+// Breaks: 0 coffee, 1 books, 2 window view.
+for (let [x, y, activity] of [
+  [30, 38, 0],
+  [4, 18, 1],
+  [35, 3, 2],
+  [27, 36, 0],
+  [4, 31, 1],
+  [38, 3, 2],
+  [4, 5, 1],
+  [30, 2, 2],
 ])
-  point("lounge", x, y);
+  point("break", x, y, { activity });
 png("floor", base);
 for (const p of points)
   if (grid[(p.x >> 2) + (p.y >> 2) * 44]) throw Error(JSON.stringify(p));
